@@ -3,6 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 workdir="$(mktemp -d "${TMPDIR:-/tmp}/replibook-install-smoke.XXXXXX")"
+trap 'rm -rf "$workdir"' EXIT
 venv_dir="$workdir/venv"
 
 python -m venv "$venv_dir"
