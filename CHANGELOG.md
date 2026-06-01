@@ -4,6 +4,14 @@ All notable changes to Replibook are documented here.
 
 ---
 
+## Unreleased
+
+### Fixed
+- Declared `click` as an explicit runtime dependency so fresh installations can import and start the CLI reliably.
+- Added an install smoke test script that builds the wheel, installs it into a clean virtual environment and runs the installed CLI entry points.
+
+---
+
 ## [1.1.0] — 2026-05-19
 
 ### Added
