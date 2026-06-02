@@ -146,7 +146,7 @@ replibook scan --profile container_host --output ./playbooks
 replibook --all \
   --target-connection ssh \
   --target-name web01 \
-  --target-host 192.168.1.50 \
+  --target-host 192.0.2.50 \
   --target-user ubuntu \
   --target-port 22 \
   --target-key ~/.ssh/id_rsa
@@ -353,7 +353,7 @@ SSH target:
 
 ```ini
 [replibook]
-web01 ansible_host=192.168.1.50 ansible_user=ubuntu ansible_port=22 ansible_ssh_private_key_file=~/.ssh/id_rsa
+web01 ansible_host=192.0.2.50 ansible_user=ubuntu ansible_port=22 ansible_ssh_private_key_file=~/.ssh/id_rsa
 ```
 
 ### Playbook structure
@@ -409,7 +409,7 @@ Either configure the SSH target in the Replibook wizard or edit `inventory.ini` 
 
 ```ini
 [replibook]
-192.168.1.50 ansible_user=ubuntu ansible_ssh_private_key_file=~/.ssh/id_rsa
+192.0.2.50 ansible_user=ubuntu ansible_ssh_private_key_file=~/.ssh/id_rsa
 ```
 
 Then run from your workstation:
