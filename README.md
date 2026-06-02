@@ -193,7 +193,7 @@ replibook --all --output /opt/playbooks
 # Generate an SSH inventory without the interactive wizard
 replibook --all \
   --target-connection ssh \
-  --target-host 192.168.1.50 \
+  --target-host 192.0.2.50 \
   --target-user ubuntu \
   --target-key ~/.ssh/id_rsa
 
