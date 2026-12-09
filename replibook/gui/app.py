@@ -11,23 +11,27 @@ from collections.abc import Callable
 from pathlib import Path
 
 try:
+    from tkinter import BooleanVar, StringVar, filedialog, messagebox, simpledialog
+
     import customtkinter as ctk
-    from tkinter import BooleanVar, StringVar, filedialog, messagebox
 except ImportError as exc:  # pragma: no cover - depends on host Python build
     raise SystemExit(
         "Replibook GUI requires Tkinter and CustomTkinter. Install the GUI dependencies "
         "or use the CLI with `replibook`."
     ) from exc
 
-from replibook.apply import contains_network_sensitive_content
+import json
+
+from replibook.apply import ENABLE_VARIABLES, network_risk
 from replibook.generator.playbook import TargetConfig
 from replibook.modules import module_labels
 from replibook.profiles import DEFAULT_SCAN_PROFILE, SCAN_PROFILES, modules_for_profile, profile_choices
-from replibook.review import save_snapshot, summarize_scan, write_review_report
-from replibook.runtime import scan_selected_modules, write_generated_playbook
+from replibook.review import summarize_scan
+from replibook.runtime import write_generated_playbook
+from replibook.scan import scan_selected_modules
+from replibook.scanner.base import ScanOptions
 from replibook.utils import detect_os
 from replibook.version import __version__
-
 
 GITHUB_URL = "https://github.com/AlexRosbach/Replibook"
 BUG_REPORT_URL = "https://github.com/AlexRosbach/Replibook/issues/new?template=bug_report.yml"
@@ -47,6 +51,29 @@ def _asset_path(name: str) -> Path:
 
 def _split_command(command: str) -> list[str]:
     return shlex.split(command, posix=(os.name != "nt"))
+
+
+def _write_become_vars(password: str) -> Path:
+    """Write the sudo password to a private temporary vars file (deleted after the run)."""
+    import tempfile
+
+    fd, name = tempfile.mkstemp(prefix="replibook-become-", suffix=".json")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"ansible_become_password": password}, handle)
+    os.chmod(name, 0o600)
+    return Path(name)
+
+
+def _path_for_command(command: list[str], path: Path) -> str:
+    """Translate a Windows path for `wsl ansible-playbook` commands."""
+    if command and Path(command[0]).name.lower() in {"wsl", "wsl.exe"}:
+        try:
+            result = subprocess.run(["wsl", "wslpath", "-a", str(path)], capture_output=True, text=True, timeout=30)
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return str(path)
 
 
 class ReplibookDesktop:
@@ -84,6 +111,15 @@ class ReplibookDesktop:
         self.ansible_command = StringVar(value=self._default_ansible_command())
         self.apply_check = BooleanVar(value=True)
         self.confirm_network = BooleanVar(value=False)
+        self.include_secrets = BooleanVar(value=False)
+        self.include_paths = StringVar()
+        self.ask_become_pass = BooleanVar(value=False)
+        self.enable_vars: dict[str, BooleanVar] = {
+            "scheduled_tasks": BooleanVar(value=False),
+            "network": BooleanVar(value=False),
+            "firewall": BooleanVar(value=False),
+            "local_images": BooleanVar(value=False),
+        }
 
         self._build_ui()
 
@@ -226,11 +262,15 @@ class ReplibookDesktop:
         self._entry_row(settings_card, 5, "SSH user", self.target_user)
         self._entry_row(settings_card, 6, "SSH port", self.target_port)
         self._entry_row(settings_card, 7, "SSH key", self.target_key, self._pick_target_key)
+        self._entry_row(settings_card, 8, "Extra paths", self.include_paths)
         ctk.CTkCheckBox(settings_card, text="Use sudo/become in generated playbook", variable=self.target_become).grid(
-            row=8, column=1, sticky="w", padx=8, pady=(8, 16)
+            row=9, column=1, sticky="w", padx=8, pady=(8, 4)
+        )
+        ctk.CTkCheckBox(settings_card, text="Include secrets (keys, .env, password hashes)", variable=self.include_secrets).grid(
+            row=10, column=1, sticky="w", padx=8, pady=(4, 16)
         )
         ctk.CTkButton(settings_card, text="Generate playbook", height=42, command=self.generate_playbook).grid(
-            row=9, column=1, sticky="ew", padx=8, pady=(4, 18)
+            row=11, column=1, sticky="ew", padx=8, pady=(4, 18)
         )
 
     def _build_apply_tab(self) -> None:
@@ -253,11 +293,22 @@ class ReplibookDesktop:
         ctk.CTkCheckBox(card, text="Dry-run first (--check)", variable=self.apply_check).grid(
             row=5, column=1, sticky="w", padx=8, pady=6
         )
-        ctk.CTkCheckBox(card, text="Allow network-sensitive playbooks", variable=self.confirm_network).grid(
+        ctk.CTkCheckBox(card, text="Ask for the sudo password (-K)", variable=self.ask_become_pass).grid(
             row=6, column=1, sticky="w", padx=8, pady=6
         )
+        labels = {
+            "scheduled_tasks": "Also apply cron jobs",
+            "network": "Also apply network configuration",
+            "firewall": "Also apply firewall rules",
+            "local_images": "Also run containers with locally built images",
+        }
+        for offset, (key, var) in enumerate(self.enable_vars.items()):
+            ctk.CTkCheckBox(card, text=labels[key], variable=var).grid(row=7 + offset, column=1, sticky="w", padx=8, pady=4)
+        ctk.CTkCheckBox(card, text="I have console access; allow network/firewall changes", variable=self.confirm_network).grid(
+            row=11, column=1, sticky="w", padx=8, pady=6
+        )
         ctk.CTkButton(card, text="Run Ansible", height=42, command=self.apply_playbook).grid(
-            row=7, column=1, sticky="ew", padx=8, pady=(14, 18)
+            row=12, column=1, sticky="ew", padx=8, pady=(14, 18)
         )
 
     def _build_log_tab(self) -> None:
@@ -358,6 +409,10 @@ class ReplibookDesktop:
         output_dir_value = self.output_dir.get()
         target = self._target()
         use_become = self.target_become.get()
+        include_paths = [item.strip() for item in self.include_paths.get().split(",") if item.strip()]
+        if include_paths and "config_files" not in selected:
+            selected.append("config_files")
+        options = ScanOptions(include_secrets=self.include_secrets.get(), include_paths=include_paths)
 
         def worker() -> None:
             try:
@@ -365,17 +420,13 @@ class ReplibookDesktop:
                 scan_results = scan_selected_modules(
                     selected,
                     on_progress=lambda msg: self.root.after(0, self._append_log, msg),
+                    options=options,
                 )
-                output_dir = Path(output_dir_value)
-                snapshot_path = save_snapshot(scan_results, output_dir / "replibook-scan.json")
-                review_path = write_review_report(scan_results, output_dir)
                 preview_lines = [
                     f"{row['label']}: {row['count']} item(s), safety={row['safety']}"
                     for row in summarize_scan(scan_results)
                 ]
                 preview_text = "\n".join(preview_lines) or "No scanner results found."
-                self.root.after(0, self._append_log, f"Scan snapshot written: {snapshot_path}")
-                self.root.after(0, self._append_log, f"Review report written: {review_path}")
                 decision = {"continue": False}
                 event = threading.Event()
 
@@ -414,19 +465,32 @@ class ReplibookDesktop:
         if not playbook.exists() or not inventory.exists():
             messagebox.showerror("Replibook", "Playbook and inventory must exist.")
             return
-        if contains_network_sensitive_content(playbook) and not self.confirm_network.get():
-            messagebox.showerror("Replibook", "Network-sensitive playbook detected. Enable the network confirmation first.")
+        enabled = [key for key, var in self.enable_vars.items() if var.get()]
+        if network_risk(playbook, enabled) and not self.apply_check.get() and not self.confirm_network.get():
+            messagebox.showerror("Replibook", "This run changes network or firewall settings. Confirm console access first.")
             return
         if not messagebox.askyesno("Replibook", "Run Ansible with the selected files?"):
             return
         ansible_command = self.ansible_command.get()
         apply_check = self.apply_check.get()
+        variables = {ENABLE_VARIABLES[key]: True for key in enabled}
+        become_file: Path | None = None
+        if self.ask_become_pass.get():
+            password = simpledialog.askstring("Replibook", "sudo password for the target:", show="*", parent=self.root)
+            if password is None:
+                return
+            become_file = _write_become_vars(password)
 
         def worker() -> None:
             try:
-                command = _split_command(ansible_command) + ["-i", str(inventory), str(playbook)]
+                base = _split_command(ansible_command)
+                command = base + ["-i", _path_for_command(base, inventory), _path_for_command(base, playbook)]
                 if apply_check:
                     command.append("--check")
+                if become_file is not None:
+                    command += ["-e", "@" + _path_for_command(base, become_file)]
+                if variables:
+                    command += ["-e", json.dumps(variables)]
                 self.root.after(0, self._append_log, "Running: " + " ".join(command))
                 process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 assert process.stdout is not None
@@ -441,6 +505,12 @@ class ReplibookDesktop:
             except Exception as exc:
                 self.root.after(0, self._append_log, f"Error: {exc}")
                 self.root.after(0, messagebox.showerror, "Replibook", str(exc))
+            finally:
+                if become_file is not None:
+                    try:
+                        become_file.unlink()
+                    except OSError:
+                        pass
 
         threading.Thread(target=worker, daemon=True).start()
 

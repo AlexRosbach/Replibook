@@ -1,12 +1,16 @@
 from replibook.models.scan_result import (
-    PackageInfo,
-    ServiceInfo,
-    ContainerInfo,
     ComposeDeployment,
+    ContainerInfo,
+    FileInfo,
+    GroupInfo,
     NetworkInterfaceInfo,
-    SystemConfigInfo,
-    ScheduledTaskInfo,
+    PackageInfo,
+    RepositoryInfo,
     ScanResult,
+    ScheduledTaskInfo,
+    ServiceInfo,
+    SystemConfigInfo,
+    UserInfo,
 )
 
 __all__ = [
@@ -14,6 +18,10 @@ __all__ = [
     "ServiceInfo",
     "ContainerInfo",
     "ComposeDeployment",
+    "FileInfo",
+    "RepositoryInfo",
+    "UserInfo",
+    "GroupInfo",
     "NetworkInterfaceInfo",
     "SystemConfigInfo",
     "ScheduledTaskInfo",

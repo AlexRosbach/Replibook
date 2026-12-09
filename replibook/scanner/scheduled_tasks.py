@@ -1,9 +1,14 @@
-import json
+from __future__ import annotations
+
+import getpass
 from pathlib import Path
 
 from replibook.models.scan_result import ScheduledTaskInfo
 from replibook.scanner.base import BaseScanner
-from replibook.utils import detect_os, has_command
+from replibook.utils import detect_os, has_command, linux_package_manager
+from replibook.utils.pkgowner import package_owners
+
+USER_CRONTAB_DIRS = ("/var/spool/cron/crontabs", "/var/spool/cron")
 
 
 CRON_PARTS = {"@reboot", "@hourly", "@daily", "@weekly", "@monthly", "@yearly", "@annually"}
@@ -20,11 +25,41 @@ class ScheduledTaskScanner(BaseScanner):
 
     def _scan_linux(self) -> list[ScheduledTaskInfo]:
         tasks = []
-        tasks.extend(self._scan_user_crontab())
+        tasks.extend(self._scan_spool_crontabs() or self._scan_user_crontab())
         tasks.extend(self._scan_cron_file(Path("/etc/crontab"), system_crontab=True))
         for directory in ("/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly"):
             tasks.extend(self._scan_cron_directory(Path(directory)))
+        self._mark_package_files(tasks)
         return sorted(tasks, key=lambda item: (item.source, item.name, item.command))
+
+    def _mark_package_files(self, tasks: list[ScheduledTaskInfo]) -> None:
+        sources = sorted({task.source for task in tasks if task.source.startswith("/etc/")})
+        owners = package_owners(sources, linux_package_manager())
+        for task in tasks:
+            task.package = owners.get(task.source, "")
+
+    def _scan_spool_crontabs(self) -> list[ScheduledTaskInfo]:
+        """Read every user's crontab from the spool directory (requires root)."""
+        tasks: list[ScheduledTaskInfo] = []
+        for directory in USER_CRONTAB_DIRS:
+            base = Path(directory)
+            if not base.is_dir():
+                continue
+            try:
+                entries = sorted(item for item in base.iterdir() if item.is_file())
+            except OSError:
+                continue
+            for item in entries:
+                try:
+                    content = item.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                for task in self._parse_crontab(content, source=f"crontab:{item.name}", system_crontab=False):
+                    task.user = item.name
+                    tasks.append(task)
+            if tasks:
+                return tasks
+        return tasks
 
     def _scan_macos(self) -> list[ScheduledTaskInfo]:
         tasks = []
@@ -56,7 +91,7 @@ Get-ScheduledTask |
   Sort-Object TaskPath, TaskName |
   ConvertTo-Json -Depth 3
 """
-        output = self._run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        output = self._powershell(script)
         tasks = []
         for item in self._json_list(output):
             name = str(item.get("TaskName", "")).strip()
@@ -75,7 +110,11 @@ Get-ScheduledTask |
         if not has_command("crontab"):
             return []
         output = self._run(["crontab", "-l"])
-        return self._parse_crontab(output, source="user crontab", system_crontab=False)
+        user = getpass.getuser()
+        tasks = self._parse_crontab(output, source=f"crontab:{user}", system_crontab=False)
+        for task in tasks:
+            task.user = user
+        return tasks
 
     def _scan_cron_directory(self, directory: Path) -> list[ScheduledTaskInfo]:
         if not directory.is_dir():
@@ -147,14 +186,3 @@ Get-ScheduledTask |
         if system_crontab:
             return schedule, parts[5], " ".join(parts[6:])
         return schedule, "", " ".join(parts[5:])
-
-    def _json_list(self, output: str) -> list[dict]:
-        if not output:
-            return []
-        try:
-            data = json.loads(output)
-        except json.JSONDecodeError:
-            return []
-        if isinstance(data, dict):
-            return [data]
-        return data if isinstance(data, list) else []

@@ -7,7 +7,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
 & $Python -m pip install --upgrade pip
-& $Python -m pip install -e . pyinstaller
+& $Python -m pip install -e ".[gui]" pyinstaller
 
 & $Python -m PyInstaller `
     --noconfirm `

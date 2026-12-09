@@ -7,26 +7,29 @@
 1. [Overview](#overview)
 2. [Requirements](#requirements)
 3. [Installation](#installation)
-4. [Usage](#usage)
-5. [Windows Desktop App](#windows-desktop-app)
-6. [Scanner Modules](#scanner-modules)
-7. [Generated Output](#generated-output)
-8. [Applying the Playbook](#applying-the-playbook)
-9. [Operational Boundaries](#operational-boundaries)
-10. [Troubleshooting](#troubleshooting)
+4. [Rebuilding a machine step by step](#rebuilding-a-machine-step-by-step)
+5. [Usage](#usage)
+6. [Scan Profiles](#scan-profiles)
+7. [Scanner Modules](#scanner-modules)
+8. [Generated Output](#generated-output)
+9. [Applying the Playbook](#applying-the-playbook)
+10. [Verify and Drift](#verify-and-drift)
+11. [Secrets](#secrets)
+12. [Windows Desktop App](#windows-desktop-app)
+13. [Operational Boundaries](#operational-boundaries)
+14. [Troubleshooting](#troubleshooting)
 
 ---
 
 ## Overview
 
-Replibook scans a running Linux, macOS or Windows machine and produces a working Ansible playbook that can recreate or document the host. It auto-detects the operating system and uses the right toolchain on each:
+Replibook scans a running Linux, macOS or Windows machine and produces a self-contained Ansible bundle that sets the same configuration up on another machine (or documents the host). It auto-detects the operating system and uses the right toolchain:
 
-- **Linux** — `apt` / `dpkg` for packages, `systemd` for services
-- **macOS** — `Homebrew` formulas and casks, `brew services`
-- **Windows** — PowerShell and registry-based inventory for programs, services, network settings and scheduled tasks
+- **Linux** — apt/dpkg, dnf/rpm or pacman for packages and changed config files; snap, flatpak, pipx and npm; systemd services and timers; cron
+- **macOS** — Homebrew formulas, casks and taps, Mac App Store (`mas`), `brew services`, LaunchAgents/LaunchDaemons
+- **Windows** — winget, Chocolatey and registry inventory, services, network settings and Task Scheduler (review-first)
 
-Docker container and Docker Compose deployment scanning works across supported platforms when Docker is available.
-System and network configuration scanning provide additional context for reproducing a host, with network changes guarded by review steps.
+Docker containers and Compose projects are scanned on every platform when Docker is available.
 
 For quick setup and common failure cases, also see the [Knowledge Base / FAQ](knowledgebase.md).
 
@@ -34,10 +37,11 @@ For quick setup and common failure cases, also see the [Knowledge Base / FAQ](kn
 
 ## Requirements
 
-- **OS**: Linux (Debian/Ubuntu), macOS or Windows
-- **Python**: 3.10 or higher
-- **Optional**: Docker daemon (for container scanning)
-- **Optional**: Homebrew (macOS only, for package/service scanning)
+- **OS**: Linux (Debian/Ubuntu, RHEL/Fedora/Rocky/Alma, Arch), macOS or Windows
+- **Python**: 3.10 or higher on the machine running Replibook; **3.9 or higher** on hosts scanned with `remote-scan`
+- **Ansible** (for applying): `ansible-core` 2.15 or newer plus the collections in `requirements.yml` — `replibook apply --install-deps` installs them
+- **Optional**: Docker (container scanning; the Docker SDK is used when installed, otherwise the `docker` CLI)
+- **Optional**: Homebrew (macOS)
 - **Optional on Windows app**: WSL or another Ansible-capable command for applying playbooks
 
 ---
@@ -46,34 +50,26 @@ For quick setup and common failure cases, also see the [Knowledge Base / FAQ](kn
 
 ### Recommended: pipx from GitHub
 
-`pipx` installs Replibook in an isolated environment without polluting your system Python.
-
-**macOS:**
 ```bash
+# macOS
 brew install pipx
-pipx install git+https://github.com/AlexRosbach/Replibook.git@v1.1.0
+# Debian/Ubuntu
+sudo apt install pipx
+
+pipx install git+https://github.com/AlexRosbach/Replibook.git@v1.2.0
+# replace @v1.2.0 with another tag, or omit @<tag> for the latest development version
 ```
 
-**Linux:**
+Desktop app dependencies are an optional extra:
+
 ```bash
-apt install pipx
-# or: pip install --user pipx
-pipx install git+https://github.com/AlexRosbach/Replibook.git@v1.1.0
+pipx install "replibook[gui] @ git+https://github.com/AlexRosbach/Replibook.git@v1.2.0"
 ```
 
-### Install a specific version
+### Alternative: pip
 
 ```bash
-pipx install git+https://github.com/AlexRosbach/Replibook.git@v1.1.0
-# replace @v1.1.0 with another tag, or omit @<tag> for latest development
-```
-
-### Alternative: pip from GitHub
-
-```bash
-python3 -m pip install --user git+https://github.com/AlexRosbach/Replibook.git@v1.1.0
-# or inside a virtual environment:
-python3 -m pip install git+https://github.com/AlexRosbach/Replibook.git@v1.1.0
+python3 -m pip install --user git+https://github.com/AlexRosbach/Replibook.git@v1.2.0
 ```
 
 ### From source
@@ -81,24 +77,26 @@ python3 -m pip install git+https://github.com/AlexRosbach/Replibook.git@v1.1.0
 ```bash
 git clone https://github.com/AlexRosbach/Replibook.git
 cd Replibook
-pip install -e .
+pip install -e ".[dev]"      # add ,gui for the desktop app
+pytest
 ```
 
 ### Windows executable
 
-`Replibook.exe` is built with `scripts/build-windows.ps1`. Release builds can attach the resulting executable to GitHub release assets.
+`Replibook.exe` is built with `scripts/build-windows.ps1` (it installs `.[gui]` and PyInstaller). The output is written to `dist\Replibook.exe`; the script fails if the file is not created.
 
-To build it manually on Windows:
+---
 
-```powershell
-git clone https://github.com/AlexRosbach/Replibook.git
-cd Replibook
-.\scripts\build-windows.ps1
-```
+## Rebuilding a machine step by step
 
-The output is written to `dist\Replibook.exe`.
-
-The build script fails if `dist\Replibook.exe` is not created, which makes it suitable for local release builds or a future Windows CI job.
+1. **Back up data** — databases (`pg_dump`, `mysqldump`), Docker volumes, uploads, home directories. Replibook only recreates configuration.
+2. **Scan the source** — locally with `sudo replibook scan --profile rebuild`, or from your workstation with `replibook remote-scan old-host --user admin --target-host new-host`.
+3. **Review** — read `<host>_README.md`, the *needs manual work* list and `replibook-review.json`. Remove what you do not want (edit the playbook, use `--exclude-sections`, or skip tags when applying).
+4. **Prepare the new host** — install the same OS family and release, make sure you can SSH in with sudo rights.
+5. **Dry run** — `replibook apply <host>_playbook.yml --check`.
+6. **Apply** — `replibook apply <host>_playbook.yml -K` (add `--enable scheduled_tasks,firewall,network` when wanted).
+7. **Restore data** — databases, volumes, files.
+8. **Verify** — copy `<host>_scan.json` to the new host and run `sudo replibook verify <host>_scan.json`.
 
 ---
 
@@ -106,340 +104,302 @@ The build script fails if `dist\Replibook.exe` is not created, which makes it su
 
 ### Interactive mode
 
-Run without arguments to launch the interactive menu:
-
 ```bash
-replibook
+sudo replibook
 ```
 
-You'll be prompted to:
-1. Choose whether to scan this machine or apply an existing playbook
-2. Select which modules to scan, with a short explanation for each module
-3. Confirm or change the output directory
-4. Decide whether the generated inventory targets this machine or another host over SSH
+The wizard offers three actions:
+
+1. **Scan this machine** — choose a profile (optionally fine-tune modules), output folder, whether to include secrets, extra paths to copy, and the target inventory (this machine or a host over SSH). A review table shows every section with its safety class; you can drop sections before generating.
+2. **Apply a generated playbook** — pick playbook and inventory, dry-run, dependency installation, sudo password, and which optional parts (cron, network, firewall, local images) to enable.
+3. **Scan another machine over SSH** — runs `remote-scan` and generates the bundle locally.
 
 ### One-shot mode
 
 ```bash
-# Scan everything, use default output dir
-replibook --all
+sudo replibook scan --profile rebuild --output ./playbooks
+sudo replibook scan --profile role --exclude-sections network,scheduled_tasks
+sudo replibook scan --modules system,packages,config_files,services
+sudo replibook scan --all --include-path /opt/myapp/config --include-path /home/alice/.bashrc
+sudo replibook scan --profile rebuild --include-secrets
 
-# Scan everything, custom output dir
-replibook --all --output /opt/playbooks
-
-# Practical role scan for rebuilding a configured host
-replibook scan --profile role --output ./playbooks
-
-# Terminal server style scan: system, programs, services, tasks and network context
-replibook scan --profile terminal_server --output ./playbooks
-
-# Other practical role scans
-replibook scan --profile workstation --output ./playbooks
-replibook scan --profile web_server --output ./playbooks
-replibook scan --profile database_server --output ./playbooks
-replibook scan --profile automation_node --output ./playbooks
-
-# Container-focused host scan
-replibook scan --profile container_host --output ./playbooks
-
-# Scan everything and generate SSH inventory for another host
-replibook --all \
-  --target-connection ssh \
-  --target-name web01 \
-  --target-host 192.0.2.50 \
-  --target-user ubuntu \
-  --target-port 22 \
-  --target-key ~/.ssh/id_rsa
+# Generate the inventory for the new host and give it another hostname
+sudo replibook scan --profile rebuild \
+  --target-connection ssh --target-name web02 --target-host 192.0.2.50 \
+  --target-user ubuntu --target-port 22 --target-key ~/.ssh/id_ed25519 \
+  --target-hostname web02
 ```
 
-### All options
+`replibook --all ...` (without `scan`) still works for compatibility.
 
-| Option | Short | Default | Description |
-|---|---|---|---|
-| `--output` | `-o` | `./playbooks` | Directory where playbooks are written |
-| `--all` | `-a` | `false` | Skip menu, run all modules |
-| `--profile` | | | Role-oriented scan profile: `role`, `terminal_server`, `container_host`, or `full` |
-| `--modules` | | | Comma-separated scanner keys for automation, e.g. `system,network,scheduled_tasks` |
-| `--target-connection` | | `local` | Inventory connection type: `local` or `ssh` |
-| `--target-name` | | | Inventory host name |
-| `--target-host` | | | Target IP address or hostname for SSH inventory |
-| `--target-user` | | | SSH user for generated inventory |
-| `--target-port` | | | SSH port for generated inventory |
-| `--target-key` | | | SSH private key path for generated inventory |
-| `--target-become` / `--no-target-become` | | OS default | Override sudo/become usage in the generated playbook |
-| `--version` | | | Print version and exit |
-| `--help` | | | Show help and exit |
+### Scan options
 
-### Commander / automation usage
+| Option | Default | Description |
+|---|---|---|
+| `--output`, `-o` | `./playbooks` | Output directory for the bundle |
+| `--all`, `-a` | | Run every scanner module |
+| `--profile` | | Scan profile (see below) |
+| `--modules` | | Comma-separated scanner keys, e.g. `system,packages,config_files` |
+| `--exclude-sections` | | Sections to drop after the scan, e.g. `network,scheduled_tasks` |
+| `--include-secrets` | off | Capture secret files and password hashes (bundle becomes sensitive) |
+| `--include-path` | | Extra file or directory to copy (repeatable) |
+| `--save-snapshot` | | Also write the raw scan to this path |
+| `--target-connection` | `local` | Inventory connection: `local` or `ssh` |
+| `--target-name` / `--target-host` / `--target-user` / `--target-port` / `--target-key` | | SSH inventory details |
+| `--target-become` / `--no-target-become` | OS default | sudo/become in the playbook |
+| `--target-hostname` | source hostname | Hostname the playbook sets on the target |
 
-Every major workflow exposed by the desktop app is also reachable from the command line:
+### Other commands
+
+| Command | Purpose |
+|---|---|
+| `replibook remote-scan HOST` | Scan a host over SSH without installing anything there, then generate locally |
+| `replibook generate SNAPSHOT` | Generate a bundle from a saved snapshot |
+| `replibook apply PLAYBOOK` | Run `ansible-playbook` with checks, switches and dependency handling |
+| `replibook verify SNAPSHOT` | Scan this host and list what differs from the snapshot |
+| `replibook diff A B` | Compare two snapshots |
+| `replibook modules` / `profiles` | List scanner keys and profiles |
+| `replibook remote-recipe HOST` | Print the remote rebuild workflow |
+| `replibook gui` | Start the desktop app |
+
+### Remote scan
 
 ```bash
-# List scanner module keys for this platform
-replibook modules
-
-# List role-oriented scan profiles
-replibook profiles
-
-# Run only selected scanner modules
-replibook scan --modules system,network,scheduled_tasks --output ./playbooks
-
-# Run all scanners without prompts
-replibook scan --all --output ./playbooks
-
-# Launch the desktop app from a shell or automation launcher
-replibook gui
-
-# Apply from automation
-replibook apply ./playbooks/myhost_playbook.yml --inventory ./playbooks/inventory.ini --check --yes
+replibook remote-scan old.example.com --user admin --port 22 --key ~/.ssh/id_ed25519 \
+  --profile rebuild --target-host new.example.com --output ./playbooks
 ```
 
-### Review preview, snapshots and drift
+What happens:
 
-Every generated playbook starts with a Replibook review summary. It lists included sections, item counts and safety classes:
+1. A zipapp with the standard-library-only scanners is copied to `/tmp` on the host (`scp`).
+2. It runs with `sudo python3` (`--no-sudo` to run as the SSH user). `ssh -t` is used, so sudo can ask for a password.
+3. The snapshot is copied back, both temporary files are deleted on the host.
+4. The bundle is generated locally. The inventory points to `--target-host` (or to the scanned host if omitted).
 
-- `high` — usually safe to automate after normal review
-- `medium` — can affect availability or host identity
-- `review` — keep as review-first until paths, users and data are checked
-- `danger` — disabled examples that can break access, especially network settings
+Useful flags: `--modules`, `--include-secrets`, `--include-path`, `--python /usr/bin/python3.11`, `--no-generate`, `--snapshot PATH`.
 
-Replibook also writes `replibook-review.json` next to the generated playbook. Use it as a compact checklist before sharing or applying output.
-
-For repeatable documentation, save raw scan snapshots:
-
-```bash
-replibook scan --all --save-snapshot ./snapshots/server-a.json
-```
-
-Compare two snapshots later:
-
-```bash
-replibook diff ./snapshots/server-a-before.json ./snapshots/server-a-after.json
-```
-
-For remote machines, `replibook remote-recipe <host>` prints a guarded SSH/SCP workflow that installs/runs Replibook on the target, copies the snapshot back and leaves playbook generation/review on the operator machine.
-
-### Apply command
-
-Replibook can also guide the handoff to Ansible:
-
-```bash
-# Confirm and apply a generated playbook
-replibook apply ./playbooks/myhost_playbook.yml --inventory ./playbooks/inventory.ini
-
-# Dry-run with Ansible check mode
-replibook apply ./playbooks/myhost_playbook.yml --inventory ./playbooks/inventory.ini --check
-
-# Install missing Ansible dependencies before applying
-replibook apply ./playbooks/myhost_playbook.yml --inventory ./playbooks/inventory.ini --install-deps
-```
-
-The `apply` command does not hide Ansible. It validates the selected files, offers to install missing Ansible dependencies, shows what will run, asks for confirmation, then calls `ansible-playbook`.
-
-If network-related configuration is detected, Replibook asks for a second confirmation before applying changes. In non-interactive runs, network-sensitive playbooks require `--confirm-network-changes`; otherwise Replibook refuses to apply them.
+---
 
 ## Scan Profiles
 
-Profiles keep Replibook useful for real rebuild work instead of collecting everything just because a scanner exists.
-
-| Profile | Intended use | Included modules |
+| Profile | Intended use | Modules |
 |---|---|---|
-| `role` | Default rebuild/documentation scan for a configured server or workstation | system, packages/programs, services, scheduled tasks, network |
-| `terminal_server` | Reproduce terminal-server style hosts from an existing configured machine | system, packages/programs, services, scheduled tasks, network |
-| `workstation` | Reproduce a configured desktop or admin workstation | system, packages/programs, services, scheduled tasks, network |
-| `web_server` | Reproduce a web host, including optional container workloads | system, packages/programs, services, scheduled tasks, Docker, Compose, network |
-| `database_server` | Reproduce database-oriented hosts while keeping data backup as a separate step | system, packages/programs, services, scheduled tasks, network |
-| `automation_node` | Reproduce automation hosts such as schedulers, deployment nodes or lab runners | system, packages/programs, services, scheduled tasks, Docker, Compose, network |
-| `container_host` | Reproduce Docker-heavy hosts | system, packages/programs, services, Docker, Compose, network |
-| `full` | Discovery/audit mode when you intentionally want everything | all available modules |
-
-All profiles are cross-platform. A profile selects the same intent on Linux, macOS and Windows, while each scanner adapts to the platform-specific APIs and available tools.
-
-## Windows Desktop App
-
-The Windows app is a thin frontend over the same Replibook scanner, generator and apply workflow. It is meant for operators who want a clickable tool without replacing the backend.
-
-What it does:
-- creates playbook and inventory files through the shared generator backend
-- runs native Windows scans for system, installed programs, services, network settings, Docker, Compose files and scheduled tasks
-- exposes target inventory settings for local and SSH targets
-- applies generated playbooks by calling an Ansible command
-- defaults to `wsl ansible-playbook` on Windows, but accepts a custom command
-- blocks network-sensitive playbooks unless the user explicitly enables network confirmation
-
-Important limitation:
-
-Windows inventory differs from Linux/macOS inventory. Replibook records Windows programs and some scheduler details as review-first facts when there is no safe, generic Ansible install task. That keeps the information visible without generating fragile automation.
+| `rebuild` | Set a machine up again elsewhere | all modules |
+| `role` | Default in the wizard: configured server or workstation without containers | system, repositories, packages, config files, users, services, scheduled tasks, network |
+| `terminal_server` | Terminal-server style hosts | same as `role` |
+| `workstation` | Desktop or admin workstation | same as `role` |
+| `database_server` | Database hosts (data backup stays a separate step) | same as `role` |
+| `web_server` | Web hosts incl. container workloads | all modules |
+| `automation_node` | Schedulers, deployment nodes, lab runners | all modules |
+| `container_host` | Docker-heavy hosts | all except scheduled tasks |
+| `full` | Audit/discovery | all modules |
 
 ---
 
 ## Scanner Modules
 
-### System Configuration
+### System (`system`)
 
-Reads hostname, timezone and locale. Generated playbooks include hostname/timezone tasks where supported and a locale review message.
+Hostname, timezone, locale, distribution, release codename, Ansible OS family and architecture. Generates hostname, timezone and locale tasks; the distribution data drives the pre-flight check.
 
-### Network Configuration
+### Repositories (`repositories`)
 
-**Linux:** Reads interface IPv4 addresses through `ip`, default gateway through `ip route`, DNS through `resolvectl` or `/etc/resolv.conf`, and NetworkManager connection details through `nmcli` when available.
+- **apt:** active files in `/etc/apt/sources.list.d` (except the distribution's own `ubuntu.sources`/`debian.sources`) with the keyrings referenced by `signed-by`, legacy keys in `trusted.gpg.d` and pinning in `preferences.d` that no package ships.
+- **dnf:** `.repo` files that no package ships plus their `file://` GPG keys; repositories that come from a release package (e.g. `epel-release`) install that package first.
+- **Flatpak:** remotes (Flathub is added automatically, others are listed for review).
+- **Homebrew:** third-party taps.
 
-**macOS:** Reads network services, IP details, router and DNS through `networksetup`.
+Custom lines inside `/etc/apt/sources.list` itself are not copied.
 
-**Windows:** Reads interface aliases, IPv4 addresses, gateways and DNS servers through `Get-NetIPConfiguration`.
+### Packages (`packages`)
 
-Network output is intentionally conservative. Replibook records the discovered settings and emits disabled NetworkManager example tasks when enough data is available. Review interface names, IP addresses, gateways and DNS before enabling those tasks.
+- **apt:** `apt-mark showmanual`. Versioned kernel packages and packages that `apt list --installed` marks as `local` (installed from a `.deb` file or a removed repository) are listed as manual work instead of being installed.
+- **dnf:** `dnf repoquery --userinstalled`. **pacman:** explicitly installed packages; foreign/AUR packages are manual work.
+- **snap** (with channel and classic confinement), **flatpak** (with remote and system/user installation), **pipx** (per user), **global npm** packages.
+- **macOS:** Homebrew formulas and casks, Mac App Store apps via `mas`.
+- **Windows:** winget (`winget export`), Chocolatey, plus the uninstall-registry inventory as review output.
 
-### Scheduled Tasks
+### Configuration files (`config_files`)
 
-**Linux:** Reads the current user's crontab, `/etc/crontab`, files in `/etc/cron.d`, and scripts in `/etc/cron.hourly`, `/etc/cron.daily`, `/etc/cron.weekly` and `/etc/cron.monthly`.
+- **Changed package config files:** dpkg conffiles whose checksum differs from the packaged one, `rpm -Va` config files, pacman `MODIFIED` backup files.
+- **Local systemd units** and drop-ins in `/etc/systemd/system` (enablement symlinks are recreated by the services section).
+- **Admin-written files** that no package owns in well-known places: `sudoers.d`, `ssh/sshd_config.d`, nginx/apache/httpd/caddy/haproxy, `logrotate.d`, `sysctl.d`, `modules-load.d`, `modprobe.d`, `security/limits.d`, `profile.d`, `/etc/environment`, `apt.conf.d`, Docker `daemon.json`, journald/logind drop-ins, fail2ban, postfix, MySQL/MariaDB, PostgreSQL (`postgresql.conf`, `pg_hba.conf`), PHP pools, Redis, Samba, NFS exports, chrony/ntp, rsyslog, cron scripts, firewall rules (ufw, nftables, iptables, firewalld), network files (netplan, interfaces, systemd-networkd, NetworkManager, `/etc/hosts`, WireGuard).
+- **macOS:** third-party LaunchAgents/LaunchDaemons.
+- **Everywhere:** `--include-path` files and directories (`.git`, `node_modules`, virtualenvs and caches are skipped).
 
-**macOS:** Reads the current user's crontab plus plist names from user and system LaunchAgents/LaunchDaemons locations.
+Files are classified as `config`, `unit`, `cron`, `firewall`, `network`, `launchd` or `include`. Cron, firewall, network and launchd files are gated by switches. Never copied: `machine-id`, `passwd`/`shadow`/`group`, `fstab`, `crypttab`, `hostname` and similar host-identity files. Limits: 1 MiB per discovered file, 20 MiB per included file, 200 MiB in total.
 
-**Windows:** Reads non-Microsoft Windows Task Scheduler entries for review. Replibook does not try to recreate arbitrary scheduled tasks automatically because triggers, principals and credentials need operator review.
+### Users (`users`)
 
-Scheduled task output is generated as review-first content. Replibook records source, schedule, user and command where available; cron recreation tasks are disabled by default so paths, users, environment and secrets can be reviewed first.
+Regular users (UID range from `/etc/login.defs`), their primary and supplementary groups, shell, home, comment and SSH `authorized_keys`; regular groups and the system groups users belong to. Password hashes are read from `/etc/shadow` only with `--include-secrets`. macOS and Windows users are listed for review.
 
-### Packages
+### Services (`services`)
 
-**Linux:** Reads `apt-mark showmanual` to get packages the user explicitly installed (not auto-installed dependencies). Falls back to `dpkg-query` if `apt-mark` is unavailable. Generates `ansible.builtin.apt` tasks.
+Enabled or active systemd **services and timers** with their unit file and owning package (used to restart services after their config changed). Runtime-generated units in `/run` and init-system units are skipped. If systemd is not running during the scan (containers), only enablement is recorded so the playbook never stops services by accident. macOS: `brew services`; Windows: running/automatic services (gated).
 
-**macOS:** Reads `brew list --installed-on-request --formula` (formulas) and `brew list --cask` (apps). Generates `community.general.homebrew` and `community.general.homebrew_cask` tasks.
+### Scheduled tasks (`scheduled_tasks`)
 
-**Windows:** Reads installed programs from the Windows uninstall registry. These entries are emitted as review facts because many installers do not expose a safe unattended install command.
+Every user's crontab from the spool directory when run as root (otherwise the current user's crontab), `/etc/crontab`, `/etc/cron.d` and the periodic cron directories. Entries from files shipped by a package are not recreated (the package or the changed-config-file copy brings them). macOS launchd and Windows Task Scheduler entries are listed for review.
 
-### Services
+### Docker (`docker`)
 
-**Linux:** Reads `systemctl list-unit-files --state=enabled` (enabled services) and `list-units --state=active` (currently running). Kernel/transient units are filtered. Generates `ansible.builtin.service` tasks.
+Containers via the Docker SDK or, if it is not installed, `docker inspect`. Captured: image, state, restart policy, published ports (incl. host IP and UDP), named volumes and bind mounts (read-only kept), user-defined networks or network mode, environment (values that the image already sets are dropped), command/entrypoint overrides, user, privileged, capabilities and devices. Containers that belong to a Compose project are handled by the Compose section. Images without a registry digest are treated as locally built and gated by `local_images`.
 
-**macOS:** Reads `brew services list` to find Homebrew-managed services. Generates `community.general.homebrew_services` tasks. (Launchd-only services outside Homebrew are not scanned.)
+### Compose (`deployments`)
 
-**Windows:** Reads running or automatically started services through PowerShell. Generated `ansible.windows.win_service` tasks are disabled by default until service impact is reviewed.
+Projects from `docker compose ls` plus a search below `/opt`, `/srv`, `/home`, `/root`, `/docker`, `/var/lib` (macOS: `/Users`, `/opt`, `/usr/local`; Windows: `C:\Docker`, `C:\Projects`, the user profile). The project directory is copied without data folders (`data`, `db`, `volumes`, `postgres`, `uploads`, `logs`, …); `.env` files count as secrets.
 
-### Docker Containers
+### Network (`network`)
 
-Connects to the local Docker daemon via the Docker SDK. Captures container name, image, port mappings, volume mounts, environment variables, and restart policy. Generates `community.docker.docker_container` tasks.
-
-> ⚠ Environment variables are included verbatim. **Review before committing** — replace any secrets with Ansible Vault references.
-
-### Docker Compose Deployments
-
-Searches for `docker-compose.yml`, `docker-compose.yaml`, `compose.yml` or `compose.yaml` files. Skips noise directories (`.git`, `node_modules`, `venv`, `build`, `dist`, `__pycache__`, etc.) for fast scanning.
-
-Search roots:
-- **Linux:** `/opt`, `/srv`, `/home`, `/root`, `/docker`, `/var/lib`
-- **macOS:** `/Users`, `/opt`, `/usr/local`
-
-Generates `community.docker.docker_compose_v2` tasks.
+Linux: `ip`, `resolvectl`/`/etc/resolv.conf`, NetworkManager via `nmcli`. macOS: `networksetup`. Windows: `Get-NetIPConfiguration`. NetworkManager connections become `community.general.nmcli` tasks behind the `network` switch.
 
 ---
 
 ## Generated Output
 
-Two files written to the output directory:
-
 | File | Description |
 |---|---|
-| `<hostname>_playbook.yml` | The Ansible playbook |
-| `inventory.ini` | Inventory file for local execution or the SSH target selected in the wizard/options |
+| `<host>_playbook.yml` | The playbook |
+| `inventory.ini` | Local or SSH inventory (`ansible_shell_type=powershell` for Windows over SSH) |
+| `requirements.yml` | Collections the playbook uses |
+| `files/<host>/…` | Captured files at their original paths |
+| `<host>_secrets.yml` | Secret values (Docker env, password hashes), mode 600; only written when needed |
+| `<host>_scan.json` | Raw snapshot (mode 600) for `verify`, `diff` and `generate` |
+| `<host>_README.md` | Review checklist and apply commands |
+| `replibook-review.json` | Sections, safety classes, backup notes, items needing manual work |
+| `.gitignore` | Ignores secrets, snapshots and — with `--include-secrets` — `files/` |
 
-### inventory.ini
-
-```ini
-[replibook]
-myhost ansible_connection=local
-```
-
-SSH target:
-
-```ini
-[replibook]
-web01 ansible_host=192.0.2.50 ansible_user=ubuntu ansible_port=22 ansible_ssh_private_key_file=~/.ssh/id_rsa
-```
-
-### Playbook structure
+### Playbook layout
 
 ```yaml
----
-# Generated by Replibook on 2025-05-18 14:32:00
-# Source host: myhost (linux)
-
-- name: Replibook — Reproduce myhost
+- name: Replibook — Reproduce web01
   hosts: replibook
-  become: true        # false on macOS — Homebrew refuses to run as root
+  become: true
+  gather_facts: true
+  vars_files: [web01_secrets.yml]      # only when secrets exist
+  vars:
+    replibook_source_family: Debian
+    replibook_hostname: web01
+    replibook_apply_network: false     # switches, see below
+    ...
   tasks:
-    # ── Apt Packages ──        (Linux only)
-    # ── Homebrew Formulas ──   (macOS only)
-    # ── Homebrew Casks ──      (macOS only)
-    # ── Systemd Services ──    (Linux only)
-    # ── Homebrew Services ──   (macOS only)
-    # ── Scheduled Tasks ──
-    # ── Docker Containers ──
-    # ── Docker Compose Deployments ──
+    - name: Pre-flight checks          # tags: always
+    - name: Review summary             # tags: always, review
+    - name: System                     # tags: system
+    - name: Package repositories       # tags: repositories, packages
+    - name: Packages                   # tags: packages
+    - name: Users and groups           # tags: users
+    - name: Configuration files        # tags: config_files
+    - name: Run handlers for changed configuration
+    - name: Services                   # tags: services
+    - name: Scheduled tasks            # tags: scheduled_tasks
+    - name: Docker                     # tags: docker
+    - name: Network                    # tags: network
+  handlers:
+    - Reload systemd / Apply sysctl settings / Restart <service>
 ```
+
+### Safety classes
+
+- `high` — usually safe to automate after normal review
+- `medium` — can affect availability or host identity
+- `review` — check paths, users, secrets and data first
+- `danger` — disabled until explicitly enabled (network)
 
 ---
 
 ## Applying the Playbook
 
-### 1. Install Ansible dependencies
+```bash
+replibook apply web01_playbook.yml --check --diff          # dry run with file diffs
+replibook apply web01_playbook.yml -K                      # ask for the sudo password
+replibook apply web01_playbook.yml --tags packages,users   # only some sections
+replibook apply web01_playbook.yml --skip-tags docker
+replibook apply web01_playbook.yml --enable scheduled_tasks,firewall
+replibook apply web01_playbook.yml --disable hostname      # keep the target's hostname
+replibook apply web01_playbook.yml --ask-vault-pass        # encrypted secrets file
+replibook apply web01_playbook.yml -e replibook_strict_os_check=false
+```
 
-Replibook can install Ansible and common required collections when `apply` runs:
+`apply` looks for `inventory.ini` next to the playbook when none is given, offers to install `ansible-core` and the collections from `requirements.yml`, detects vault-encrypted secrets files, shows a summary and asks for confirmation (`--yes` skips it).
+
+Network and firewall changes need a second confirmation; non-interactive runs require `--confirm-network-changes`. Playbooks that were not generated by Replibook are checked heuristically for network changes.
+
+Plain Ansible works too:
 
 ```bash
-replibook apply myhost_playbook.yml --inventory inventory.ini --install-deps
+ansible-galaxy collection install -r requirements.yml
+ansible-playbook -i inventory.ini web01_playbook.yml -K -e replibook_apply_scheduled_tasks=true
 ```
 
-Manual equivalent:
+### Switches
+
+| Variable | Default | `apply` flag |
+|---|---|---|
+| `replibook_apply_network` | `false` | `--enable network` |
+| `replibook_apply_firewall` | `false` | `--enable firewall` |
+| `replibook_apply_scheduled_tasks` | `false` | `--enable scheduled_tasks` |
+| `replibook_apply_local_images` | `false` | `--enable local_images` |
+| `replibook_apply_windows_changes` | `false` | `--enable windows` |
+| `replibook_set_hostname` | `true` | `--disable hostname` |
+| `replibook_set_passwords` | `true` | `--disable passwords` |
+| `replibook_preserve_ids` | `true` | `--disable preserve_ids` |
+| `replibook_strict_os_check` | `true` | `--disable os_check` |
+
+---
+
+## Verify and Drift
+
+After applying, copy `<host>_scan.json` to the new machine and run:
 
 ```bash
-pip install ansible
-ansible-galaxy collection install community.docker
-ansible-galaxy collection install community.general
+sudo replibook verify web01_scan.json
+sudo replibook verify web01_scan.json --json            # machine-readable
+sudo replibook verify web01_scan.json --strict-versions # also compare package versions
 ```
 
-### 2. Apply locally
+`verify` scans the machine with the modules from the snapshot (network excluded) and reports missing packages, repositories, files, users, group memberships, SSH keys, services, cron jobs, containers and Compose projects, plus content differences of captured files. Exit code 1 means something is missing or different.
+
+Track drift over time with snapshots:
 
 ```bash
-replibook apply myhost_playbook.yml --inventory inventory.ini
+sudo replibook scan --profile rebuild --save-snapshot snapshots/web01-$(date +%F).json
+replibook diff snapshots/web01-2026-01-01.json snapshots/web01-2026-02-01.json
 ```
 
-### 3. Apply remotely
+---
 
-Either configure the SSH target in the Replibook wizard or edit `inventory.ini` manually:
+## Secrets
 
-```ini
-[replibook]
-192.0.2.50 ansible_user=ubuntu ansible_ssh_private_key_file=~/.ssh/id_rsa
-```
+- Secret **files** are detected by name (`*.key`, `*.pem`, `.env`, `*secret*`, `id_*`, …), location (`/etc/ssl/private`, NetworkManager connections, Let's Encrypt, `/root/.ssh`) and content (private key blocks, `password=`/`token:`-style assignments). They are skipped unless `--include-secrets` is used and are listed as manual work.
+- **Password hashes** are only read with `--include-secrets`; they go to `<host>_secrets.yml` and are set for new users only (`update_password: on_create`).
+- **Docker environment values** whose names look like secrets (`*PASSWORD*`, `*TOKEN*`, `*_KEY`, `DATABASE_URL`, …) are moved to `<host>_secrets.yml`; tasks using them run with `no_log`.
+- Encrypt the secrets file before sharing: `ansible-vault encrypt web01_secrets.yml`. `apply` notices the encryption and asks for the vault password.
+- Snapshots and secrets files are written with mode 600 and listed in the generated `.gitignore`.
 
-Then run from your workstation:
+---
 
-```bash
-replibook apply myhost_playbook.yml --inventory inventory.ini
-```
+## Windows Desktop App
 
-Use `--check` first if you want Ansible to report planned changes without applying them.
+The desktop app is a frontend over the same scanner, generator and apply workflow:
 
-Network-sensitive playbooks are guarded:
+- scan profiles and modules, output folder, local or SSH target
+- extra paths and the *include secrets* option
+- applying through `wsl ansible-playbook` (default on Windows) or any Ansible command, with dry run, sudo password prompt and the optional switches
+- network/firewall changes require an explicit console-access confirmation
 
-```bash
-replibook apply network_playbook.yml --inventory inventory.ini --yes --confirm-network-changes
-```
+Windows programs without a reliable unattended installer stay review output; winget installs, service changes and hostname changes are gated by `--enable windows`.
 
 ---
 
 ## Operational Boundaries
 
-- Replibook does not guarantee a byte-for-byte clone of a machine. It creates a practical Ansible starting point from installed packages, services, Docker containers, Compose deployments, system settings and network metadata.
-- Generated playbooks can include sensitive Docker environment variables. Review and replace secrets with Ansible Vault variables before sharing output.
-- Replibook does not back up Docker volumes, bind-mounted files, databases, uploads, application data or arbitrary files. Back up and restore data separately.
-- The `apply` command is a convenience wrapper around `ansible-playbook`; understanding and reviewing the generated playbook still matters.
-- Network-related playbooks require extra confirmation because they can interrupt SSH connectivity or remote access.
-- Generated network tasks are disabled examples where appropriate; enable them only after review.
-- Scheduled task recreation tasks are disabled examples where appropriate; review user context, paths and secrets before enabling them.
-- Linux package scanning currently targets apt/dpkg-based systems. RPM-based distributions are not supported yet.
-- macOS scanning targets Homebrew-managed packages and services. Launchd services outside Homebrew are not scanned.
-- Docker Compose discovery records project directories; it does not copy compose files, env files or application data.
+- Replibook recreates configuration, not data. Databases, Docker volumes, bind-mounted data, uploads and home directories need your backup tool.
+- Source and target should run the same OS family and, ideally, the same release. Third-party repositories contain release codenames.
+- Packages installed from local files, versioned kernels, AUR packages and locally built images cannot be reinstalled automatically and are listed as manual work.
+- Custom entries in `/etc/apt/sources.list`, files outside the scanned locations, and anything in home directories are only copied when you pass them with `--include-path`.
+- Windows support is review-first.
+- The `apply` command is a wrapper around `ansible-playbook`; review the playbook before running it.
 
 ---
 
@@ -447,41 +407,32 @@ replibook apply network_playbook.yml --inventory inventory.ini --yes --confirm-n
 
 ### `command not found: replibook` after install
 
-`pipx` install location may not be on your `PATH`. Run once:
+Run `pipx ensurepath` and restart the shell. For `sudo`, use `sudo "$(command -v replibook)"` — sudo does not search `~/.local/bin`.
 
-```bash
-pipx ensurepath
-```
+### Many files are listed as "not readable"
 
-Restart your shell.
+Run the scan as root (`sudo`). Without root, files such as `/etc/sudoers.d/*`, other users' crontabs and their `authorized_keys` cannot be read.
 
-### Permission denied on Docker socket (Linux)
+### Permission denied on the Docker socket
 
-Either run with `sudo` or add your user to the `docker` group:
+Run with `sudo` or add your user to the `docker` group (`sudo usermod -aG docker $USER`, then log in again).
 
-```bash
-sudo usermod -aG docker $USER
-# Log out + back in
-```
+### The pre-flight check fails
 
-### Package scanner returns empty on macOS
+The target's OS family differs from the source. Use a matching OS, or pass `-e replibook_strict_os_check=false` if you know what you are doing.
 
-You need Homebrew installed: https://brew.sh
+### Some packages could not be installed
 
-```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-```
+The package section reports the names it could not install. Typical causes: a repository that was not captured, a package name that does not exist on the target release, or a local `.deb`.
 
-### Package scanner returns empty on Linux
+### A service is reported as missing on the target
 
-Replibook expects `apt-mark` or `dpkg-query`. On RPM-based systems (RHEL/Fedora/CentOS) the package scanner is not yet supported — track [issue tracker](../../issues) for status.
+Its package was not installed (see the package report) or its unit file was not captured (`config_files` module not selected).
 
-### Generated playbook fails on the target
+### `remote-scan` fails
 
-- Confirm the target OS matches the source (the playbook uses OS-specific modules)
-- Install required Ansible collections (see above)
-- Review the playbook for secrets in environment variables before applying
+Check `ssh HOST python3 --version` (3.9+ needed) and that your user may run `sudo`. Use `--no-sudo` for a scan without root rights.
 
 ### `brew services list` is empty on macOS
 
-That's normal if you haven't started any services via `brew services start <name>`. Services started another way (Launchd plists, `.app` bundles) aren't scanned.
+That is normal if no services were started with `brew services start <name>`.
