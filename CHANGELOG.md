@@ -4,9 +4,44 @@ All notable changes to Replibook are documented here.
 
 ---
 
-## Unreleased
+## [1.2.0] — Unreleased
+
+Focus: scan a machine and set it up again on another one.
+
+### Added
+- **Configuration files** module: changed package config files (dpkg conffiles, `rpm -Va`, pacman `MODIFIED`), local systemd units and drop-ins, admin-written files in well-known `/etc` locations, LaunchAgents/LaunchDaemons on macOS, and `--include-path` files and folders. Files are copied with owner, group and mode; sudoers and `sshd_config` are validated before writing; services whose config changed are restarted through handlers.
+- **Repositories** module: third-party apt sources with their keyrings and pinning, dnf `.repo` files and GPG keys (release packages installed first), Flatpak remotes, Homebrew taps.
+- **Users** module: regular users and groups, shells, supplementary groups, SSH `authorized_keys` (added, never replaced) and — with `--include-secrets` — password hashes. UID/GID numbers are kept only when free on the target.
+- Package scanning for **dnf/rpm, pacman, snap, flatpak, pipx, global npm, Mac App Store, winget and Chocolatey**.
+- **systemd timers** are scanned alongside services; units missing on the target are skipped and reported.
+- Docker scanning falls back to the `docker` CLI, captures named volumes, networks, command/entrypoint overrides, user, privileged mode, capabilities and devices, and drops environment values set by the image.
+- Compose projects are discovered via `docker compose ls` as well and their directories (compose files, small config files) are copied; data folders are skipped.
+- `replibook remote-scan HOST`: scans a host over SSH with a stdlib-only agent (nothing installed there, `sudo` supported), fetches the snapshot and generates the bundle locally.
+- `replibook generate SNAPSHOT`: builds a bundle from a saved snapshot.
+- `replibook verify SNAPSHOT`: scans the new host and reports what is missing or different.
+- `rebuild` scan profile with every module.
+- Bundle extras: `requirements.yml`, `<host>_README.md` checklist, `<host>_scan.json` snapshot, `<host>_secrets.yml` for secret values, `.gitignore`.
+- Playbook pre-flight check (OS family, release warning), tagged sections, and switches as play variables (`replibook_apply_network`, `_firewall`, `_scheduled_tasks`, `_local_images`, `_windows_changes`, `replibook_set_hostname`, `_set_passwords`, `_preserve_ids`).
+- `apply`: `--tags`, `--skip-tags`, `--limit`, `--diff`, `--ask-become-pass/-K`, `--ask-vault-pass`, `--vault-password-file`, `--enable`, `--disable`, `--extra-vars`, `-v`; installs missing collections from `requirements.yml`; finds `inventory.ini` next to the playbook; detects vault-encrypted secrets files.
+- `--include-secrets`, `--include-path` and `--target-hostname` scan options; wizard asks for secrets, extra paths and optional apply parts, and can start a remote scan.
+- Desktop app: extra paths, include-secrets option, sudo password prompt and optional apply switches.
+- `python -m replibook`, test suite, GitHub Actions CI with Ansible syntax checks and a self-apply dry run.
+
+### Changed
+- Playbooks are generated from data structures with a YAML dumper instead of string templates, so quoting is always valid.
+- Docker environment values that look like secrets are moved from the playbook into `<host>_secrets.yml`; tasks using them run with `no_log`.
+- Package installation falls back to one-by-one installs and reports failures instead of aborting the run.
+- Cron and network tasks are switched on with `--enable` instead of editing `when: false`.
+- Snapshots carry metadata (source hostname, OS, modules) and are written with mode 600.
+- `customtkinter` is now the optional extra `replibook[gui]`.
 
 ### Fixed
+- Snapshots taken on another machine produced playbooks with the hostname and OS of the generating machine.
+- Compose-managed containers were generated twice (as container and as Compose project).
+- Docker `restart_policy: no` was rendered as YAML boolean `false`; image default environment variables were copied into containers; named volumes were rendered as host paths.
+- User crontabs were recreated as root's crontab.
+- Versioned kernel packages and packages from local `.deb` files made the whole apt task fail.
+- Scanning without a running systemd recorded every service as stopped.
 - Declared `click` as an explicit runtime dependency so fresh installations can import and start the CLI reliably.
 - Added an install smoke test script that builds the wheel, installs it into a clean virtual environment and runs the installed CLI entry points.
 

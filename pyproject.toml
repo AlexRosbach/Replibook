@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "replibook"
-version = "1.1.0"
-description = "Scan Linux, macOS, or Windows hosts and generate Ansible playbooks to reproduce them."
+version = "1.2.0"
+description = "Scan Linux, macOS, or Windows hosts and generate Ansible playbooks that set them up again."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -35,8 +35,11 @@ dependencies = [
     "jinja2>=3.1.4",
     "docker>=7.1.0",
     "pyyaml>=6.0.1",
-    "customtkinter>=5.2.2",
 ]
+
+[project.optional-dependencies]
+gui = ["customtkinter>=5.2.2"]
+dev = ["pytest>=8", "ruff>=0.16,<0.17"]
 
 [project.scripts]
 replibook = "replibook.main:main"
@@ -52,3 +55,18 @@ include = ["replibook*"]
 
 [tool.setuptools.package-data]
 replibook = ["generator/templates/*.j2", "assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "B008", "B904", "B905", "UP007", "UP045"]
+
+[tool.ruff.lint.per-file-ignores]
+# Typer resolves these annotations at runtime; typing.List/Optional work on every supported version.
+"replibook/main.py" = ["UP006", "UP035"]

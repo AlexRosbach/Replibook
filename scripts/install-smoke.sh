@@ -18,5 +18,7 @@ python -m venv "$venv_dir"
 "$venv_dir/bin/replibook" --version
 "$venv_dir/bin/replibook" modules
 "$venv_dir/bin/replibook" profiles
+"$venv_dir/bin/replibook" remote-recipe example.com > /dev/null
+"$venv_dir/bin/python" -m replibook --version
 
 echo "Replibook install smoke test passed."

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 
 from replibook.models.scan_result import NetworkInterfaceInfo
@@ -105,7 +107,7 @@ Get-NetIPConfiguration |
   Select-Object InterfaceAlias, InterfaceDescription, IPv4Address, IPv4DefaultGateway, DNSServer |
   ConvertTo-Json -Depth 5
 """
-        output = self._run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        output = self._powershell(script)
         interfaces = []
         for item in self._json_list(output):
             name = str(item.get("InterfaceAlias", "")).strip()

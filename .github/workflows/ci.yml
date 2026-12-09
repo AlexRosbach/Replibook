@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Lint
+        run: ruff check .
+      - name: Unit tests
+        run: pytest -q
+
+  install-smoke:
+    name: Wheel install smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: bash scripts/install-smoke.sh
+
+  ansible:
+    name: Ansible syntax check and self-apply
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Replibook and Ansible
+        run: |
+          python -m pip install -e . "ansible-core>=2.15"
+          ansible-galaxy collection install ansible.posix community.general community.docker \
+            ansible.windows community.windows chocolatey.chocolatey
+
+      - name: Syntax check sample bundles (Linux, macOS, Windows)
+        run: |
+          python scripts/ci_sample_bundles.py ci-bundles
+          for dir in ci-bundles/*; do
+            for playbook in "$dir"/*_playbook.yml; do
+              echo "::group::$playbook"
+              ansible-playbook --syntax-check -i "$dir/inventory.ini" "$playbook"
+              echo "::endgroup::"
+            done
+          done
+
+      - name: Scan this runner
+        run: |
+          sudo "$(command -v replibook)" scan --profile rebuild --output runner-bundle --target-name localhost
+          sudo chown -R "$(id -u):$(id -g)" runner-bundle
+          ls -la runner-bundle
+
+      - name: Syntax check the runner bundle
+        run: ansible-playbook --syntax-check -i runner-bundle/inventory.ini runner-bundle/*_playbook.yml
+
+      # Re-applying a host's own playbook in check mode should succeed without real changes.
+      # Kept non-blocking until it has proven stable on GitHub-hosted runners.
+      - name: Dry-run the runner bundle against the runner (check mode)
+        continue-on-error: true
+        run: |
+          ansible-playbook -i runner-bundle/inventory.ini runner-bundle/*_playbook.yml --check \
+            -e replibook_set_hostname=false
+
+      - name: Verify the runner against its own snapshot
+        continue-on-error: true
+        run: sudo "$(command -v replibook)" verify runner-bundle/*_scan.json
