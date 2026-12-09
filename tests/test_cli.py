@@ -77,7 +77,10 @@ def test_remote_recipe():
 
 
 def test_apply_help():
-    result = runner.invoke(app, ["apply", "--help"])
+    import re
+
+    result = runner.invoke(app, ["apply", "--help"], env={"NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "200"})
     assert result.exit_code == 0
+    output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     for flag in ("--tags", "--enable", "--ask-become-pass", "--check"):
-        assert flag in result.output
+        assert flag in output
